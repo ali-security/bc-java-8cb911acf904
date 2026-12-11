@@ -142,8 +142,16 @@ class OcspCache
         }
 
         // TODO: configure originator
-        TBSRequest tbsReq = new TBSRequest(null, new DERSequence(requests),
-            Extensions.getInstance(new DERSequence(requestExtensions)));
+        TBSRequest tbsReq;
+        if (requestExtensions.size() != 0)
+        {
+            tbsReq = new TBSRequest(null, new DERSequence(requests),
+                Extensions.getInstance(new DERSequence(requestExtensions)));
+        }
+        else
+        {
+            tbsReq = new TBSRequest(null, new DERSequence(requests), (Extensions)null);
+        }
 
         org.bouncycastle.asn1.ocsp.Signature signature = null;
 
