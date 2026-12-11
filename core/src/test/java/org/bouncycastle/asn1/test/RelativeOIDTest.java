@@ -7,6 +7,11 @@ import org.bouncycastle.asn1.ASN1Encoding;
 import org.bouncycastle.asn1.ASN1InputStream;
 import org.bouncycastle.asn1.ASN1Primitive;
 import org.bouncycastle.asn1.ASN1RelativeOID;
+import org.bouncycastle.asn1.ASN1StreamParser;
+import org.bouncycastle.asn1.ASN1TaggedObject;
+import org.bouncycastle.asn1.BERTags;
+import org.bouncycastle.asn1.DEROctetString;
+import org.bouncycastle.asn1.DERTaggedObject;
 import org.bouncycastle.util.encoders.Hex;
 import org.bouncycastle.util.test.SimpleTest;
 
@@ -84,6 +89,179 @@ public class RelativeOIDTest
         }
     }
 
+    private static byte[] encodeRelativeOid(byte[] contents)
+        throws IOException
+    {
+        byte[] enc = new DEROctetString(contents).getEncoded();
+        enc[0] = (byte)BERTags.RELATIVE_OID;
+        return enc;
+    }
+
+    private static byte[] repeatedContents(int length)
+    {
+        // every 0x01 octet is a single-octet subidentifier
+        byte[] contents = new byte[length];
+        for (int i = 0; i != length; i++)
+        {
+            contents[i] = 0x01;
+        }
+        return contents;
+    }
+
+    private static String repeatedRelativeOid(int count)
+    {
+        StringBuffer sb = new StringBuffer("1");
+        for (int i = 1; i < count; i++)
+        {
+            sb.append(".1");
+        }
+        return sb.toString();
+    }
+
+    private static String digits(int count)
+    {
+        StringBuffer sb = new StringBuffer();
+        for (int i = 0; i < count; i++)
+        {
+            sb.append('9');
+        }
+        return sb.toString();
+    }
+
+    private void checkLimitCause(IOException e)
+    {
+        Throwable cause = e.getCause();
+        isTrue("unexpected cause: " + cause, cause instanceof IllegalArgumentException
+            && "exceeded relative OID contents length limit".equals(cause.getMessage()));
+    }
+
+    private void contentsLengthLimitCheck()
+        throws IOException
+    {
+        // contents at the 4096 octet limit are accepted
+        byte[] maxContents = repeatedContents(4096);
+        ASN1RelativeOID maxOid = (ASN1RelativeOID)ASN1Primitive.fromByteArray(encodeRelativeOid(maxContents));
+        isEquals(4 + 4096, maxOid.getEncoded().length);
+        isEquals(maxOid, ASN1RelativeOID.fromContents(maxContents));
+        isEquals(maxOid, new ASN1RelativeOID(maxOid.getId()));
+
+        // contents over the limit are rejected on every parsing path
+        byte[] overContents = repeatedContents(4097);
+        byte[] overEnc = encodeRelativeOid(overContents);
+        try
+        {
+            new ASN1InputStream(overEnc).readObject();
+            fail("no exception on 4097 octet relative OID");
+        }
+        catch (IOException e)
+        {
+            checkLimitCause(e);
+        }
+
+        try
+        {
+            new ASN1StreamParser(overEnc).readObject();
+            fail("no exception on 4097 octet relative OID via stream parser");
+        }
+        catch (IOException e)
+        {
+            checkLimitCause(e);
+        }
+
+        try
+        {
+            ASN1RelativeOID.getInstance(overEnc);
+            fail("no exception on 4097 octet relative OID via getInstance");
+        }
+        catch (IllegalArgumentException e)
+        {
+            // expected
+        }
+
+        try
+        {
+            ASN1RelativeOID.fromContents(overContents);
+            fail("no exception on 4097 octet relative OID via fromContents");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isEquals("exceeded relative OID contents length limit", e.getMessage());
+        }
+
+        ASN1TaggedObject tagged = (ASN1TaggedObject)ASN1Primitive.fromByteArray(
+            new DERTaggedObject(false, 0, new DEROctetString(overContents)).getEncoded());
+        try
+        {
+            ASN1RelativeOID.getInstance(tagged, false);
+            fail("no exception on 4097 octet implicitly tagged relative OID");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isEquals("exceeded relative OID contents length limit", e.getMessage());
+        }
+
+        // a single huge subidentifier, expensive to convert to its decimal string form
+        byte[] hugeArc = new byte[1 << 16];
+        for (int i = 0; i != hugeArc.length; i++)
+        {
+            hugeArc[i] = (byte)0xFF;
+        }
+        hugeArc[hugeArc.length - 1] = 0x7F;
+        try
+        {
+            ASN1Primitive.fromByteArray(encodeRelativeOid(hugeArc));
+            fail("no exception on relative OID with huge subidentifier");
+        }
+        catch (IOException e)
+        {
+            checkLimitCause(e);
+        }
+
+        // every "1" arc encodes as a single octet
+        isEquals(4 + 4096, new ASN1RelativeOID(repeatedRelativeOid(4096)).getEncoded().length);
+        try
+        {
+            new ASN1RelativeOID(repeatedRelativeOid(4097));
+            fail("no exception on 4097 octet relative OID string");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isEquals("exceeded relative OID contents length limit", e.getMessage());
+        }
+
+        try
+        {
+            new ASN1RelativeOID(digits(4 * 4096));
+            fail("no exception on over-long relative OID string");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isEquals("exceeded relative OID contents length limit", e.getMessage());
+        }
+
+        ASN1RelativeOID stem = new ASN1RelativeOID(repeatedRelativeOid(4095));
+        isEquals(4 + 4096, stem.branch("1").getEncoded().length);
+        try
+        {
+            stem.branch("1.1");
+            fail("no exception on 4097 octet relative OID branch");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isEquals("exceeded relative OID contents length limit", e.getMessage());
+        }
+
+        try
+        {
+            new ASN1RelativeOID("1.2").branch(digits(4 * 4096));
+            fail("no exception on over-long relative OID branch string");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isEquals("exceeded relative OID contents length limit", e.getMessage());
+        }
+    }
+
     public void performTest()
         throws IOException
     {
@@ -123,6 +301,8 @@ public class RelativeOIDTest
         checkInvalid("1,2");
 
         branchCheck("1.1", "2.2");
+
+        contentsLengthLimitCheck();
     }
 
     public static void main(String[] args)

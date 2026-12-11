@@ -7,6 +7,11 @@ import org.bouncycastle.asn1.ASN1Encoding;
 import org.bouncycastle.asn1.ASN1InputStream;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.ASN1Primitive;
+import org.bouncycastle.asn1.ASN1StreamParser;
+import org.bouncycastle.asn1.ASN1TaggedObject;
+import org.bouncycastle.asn1.BERTags;
+import org.bouncycastle.asn1.DEROctetString;
+import org.bouncycastle.asn1.DERTaggedObject;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.util.encoders.Hex;
 import org.bouncycastle.util.test.SimpleTest;
@@ -112,6 +117,189 @@ public class OIDTest
         isEquals(oid1, oid2);
     }
 
+    private static byte[] encodeOid(byte[] contents)
+        throws IOException
+    {
+        byte[] enc = new DEROctetString(contents).getEncoded();
+        enc[0] = (byte)BERTags.OBJECT_IDENTIFIER;
+        return enc;
+    }
+
+    private static byte[] repeatedContents(int length)
+    {
+        // every 0x01 octet is a single-octet subidentifier
+        byte[] contents = new byte[length];
+        for (int i = 0; i != length; i++)
+        {
+            contents[i] = 0x01;
+        }
+        return contents;
+    }
+
+    private static String repeatedOid(String stem, int count)
+    {
+        StringBuffer sb = new StringBuffer(stem);
+        for (int i = 0; i < count; i++)
+        {
+            sb.append(".1");
+        }
+        return sb.toString();
+    }
+
+    private static String digits(int count)
+    {
+        StringBuffer sb = new StringBuffer();
+        for (int i = 0; i < count; i++)
+        {
+            sb.append('9');
+        }
+        return sb.toString();
+    }
+
+    private void checkLimitCause(IOException e)
+    {
+        Throwable cause = e.getCause();
+        isTrue("unexpected cause: " + cause, cause instanceof IllegalArgumentException
+            && "exceeded OID contents length limit".equals(cause.getMessage()));
+    }
+
+    private void contentsLengthLimitCheck()
+        throws IOException
+    {
+        // contents at the 4096 octet limit are accepted
+        byte[] maxContents = repeatedContents(4096);
+        ASN1ObjectIdentifier maxOid = (ASN1ObjectIdentifier)ASN1Primitive.fromByteArray(encodeOid(maxContents));
+        isEquals(4 + 4096, maxOid.getEncoded().length);
+        isEquals(maxOid, ASN1ObjectIdentifier.fromContents(maxContents));
+        isEquals(maxOid, new ASN1ObjectIdentifier(maxOid.getId()));
+
+        // contents over the limit are rejected on every parsing path
+        byte[] overContents = repeatedContents(4097);
+        byte[] overEnc = encodeOid(overContents);
+        try
+        {
+            new ASN1InputStream(overEnc).readObject();
+            fail("no exception on 4097 octet OID");
+        }
+        catch (IOException e)
+        {
+            checkLimitCause(e);
+        }
+
+        try
+        {
+            new ASN1StreamParser(overEnc).readObject();
+            fail("no exception on 4097 octet OID via stream parser");
+        }
+        catch (IOException e)
+        {
+            checkLimitCause(e);
+        }
+
+        try
+        {
+            ASN1ObjectIdentifier.getInstance(overEnc);
+            fail("no exception on 4097 octet OID via getInstance");
+        }
+        catch (IllegalArgumentException e)
+        {
+            // expected
+        }
+
+        try
+        {
+            ASN1ObjectIdentifier.fromContents(overContents);
+            fail("no exception on 4097 octet OID via fromContents");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isEquals("exceeded OID contents length limit", e.getMessage());
+        }
+
+        try
+        {
+            ASN1ObjectIdentifier.getInstance(new DERTaggedObject(false, 0, new DEROctetString(overContents)), false);
+            fail("no exception on 4097 octet implicitly tagged OID");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isEquals("exceeded OID contents length limit", e.getMessage());
+        }
+
+        ASN1TaggedObject tagged = (ASN1TaggedObject)ASN1Primitive.fromByteArray(
+            new DERTaggedObject(false, 0, new DEROctetString(overContents)).getEncoded());
+        try
+        {
+            ASN1ObjectIdentifier.getInstance(tagged, false);
+            fail("no exception on 4097 octet parsed implicitly tagged OID");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isEquals("exceeded OID contents length limit", e.getMessage());
+        }
+
+        // a single huge subidentifier, expensive to convert to its decimal string form
+        byte[] hugeArc = new byte[1 << 16];
+        for (int i = 0; i != hugeArc.length; i++)
+        {
+            hugeArc[i] = (byte)0xFF;
+        }
+        hugeArc[hugeArc.length - 1] = 0x7F;
+        try
+        {
+            ASN1Primitive.fromByteArray(encodeOid(hugeArc));
+            fail("no exception on OID with huge subidentifier");
+        }
+        catch (IOException e)
+        {
+            checkLimitCause(e);
+        }
+
+        // "0.1" encodes as a single octet, every further ".1" adds one octet
+        isEquals(4 + 4096, new ASN1ObjectIdentifier(repeatedOid("0.1", 4095)).getEncoded().length);
+        try
+        {
+            new ASN1ObjectIdentifier(repeatedOid("0.1", 4096));
+            fail("no exception on 4097 octet OID string");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isEquals("exceeded OID contents length limit", e.getMessage());
+        }
+
+        try
+        {
+            new ASN1ObjectIdentifier("1.2." + digits(4 * 4096));
+            fail("no exception on over-long OID string");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isEquals("exceeded OID contents length limit", e.getMessage());
+        }
+
+        ASN1ObjectIdentifier stem = new ASN1ObjectIdentifier(repeatedOid("0.1", 4094));
+        isEquals(4 + 4096, stem.branch("1").getEncoded().length);
+        try
+        {
+            stem.branch("1.1");
+            fail("no exception on 4097 octet OID branch");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isEquals("exceeded OID contents length limit", e.getMessage());
+        }
+
+        try
+        {
+            new ASN1ObjectIdentifier("1.2").branch(digits(4 * 4096));
+            fail("no exception on over-long OID branch string");
+        }
+        catch (IllegalArgumentException e)
+        {
+            isEquals("exceeded relative OID contents length limit", e.getMessage());
+        }
+    }
+
     public void performTest()
         throws IOException
     {
@@ -160,6 +348,8 @@ public class OIDTest
         onCheck("1.1", "1.1.2", true);
 
         testIntern();
+
+        contentsLengthLimitCheck();
     }
 
     public static void main(
