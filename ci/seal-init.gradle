@@ -1,0 +1,33 @@
+// Seal CI init script used by .travis.yml for the test legs.
+// Turns off the lint gates (checkstyle, error-prone, jacoco reports), prints each test
+// result plus a per-task summary line, and keeps stdout echo off so the Travis log stays
+// under its 4 MB cap.
+allprojects { p ->
+    p.afterEvaluate {
+        p.tasks.withType(Checkstyle).configureEach { enabled = false }
+        p.tasks.withType(org.gradle.testing.jacoco.tasks.JacocoReport).configureEach { enabled = false }
+        p.tasks.withType(JavaCompile).configureEach { t ->
+            def ep = t.options.extensions.findByName('errorprone')
+            if (ep != null) {
+                ep.enabled = false
+            }
+        }
+        p.tasks.withType(Test).configureEach { t ->
+            def jc = t.extensions.findByName('jacoco')
+            if (jc != null) {
+                jc.enabled = false
+            }
+            t.maxParallelForks = 2
+            t.testLogging {
+                events 'passed', 'skipped', 'failed'
+                exceptionFormat 'full'
+                showStandardStreams = false
+            }
+            t.afterSuite { desc, result ->
+                if (desc.parent == null) {
+                    println("TEST SUMMARY ${t.path}: ${result.resultType} (${result.testCount} tests, ${result.successfulTestCount} passed, ${result.failedTestCount} failed, ${result.skippedTestCount} skipped)")
+                }
+            }
+        }
+    }
+}

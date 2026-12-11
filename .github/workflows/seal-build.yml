@@ -1,0 +1,66 @@
+name: seal-build
+
+on:
+  workflow_dispatch: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install JDK 8u382, JDK 9, 11, 15 and Ant 1.6.5
+        run: |
+          set -eu
+          T="$RUNNER_TEMP/tools"
+          mkdir -p "$T/bin"
+          curl -fsSL https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u382-b05/OpenJDK8U-jdk_x64_linux_hotspot_8u382b05.tar.gz | tar xz -C "$T"
+          curl -fsSL https://github.com/AdoptOpenJDK/openjdk9-binaries/releases/download/jdk-9%2B181/OpenJDK9U-jdk_x64_linux_hotspot_9_181.tar.gz | tar xz -C "$T"
+          curl -fsSL https://github.com/adoptium/temurin11-binaries/releases/download/jdk-11.0.21%2B9/OpenJDK11U-jdk_x64_linux_hotspot_11.0.21_9.tar.gz | tar xz -C "$T"
+          curl -fsSL https://github.com/AdoptOpenJDK/openjdk15-binaries/releases/download/jdk-15.0.2%2B7/OpenJDK15U-jdk_x64_linux_hotspot_15.0.2_7.tar.gz | tar xz -C "$T"
+          curl -fsSL https://archive.apache.org/dist/ant/binaries/apache-ant-1.6.5-bin.tar.gz | tar xz -C "$T"
+          # add_module.sh resolves its JDKs through openjdk_9 / openjdk_11 / openjdk_15 helper commands.
+          printf '#!/bin/sh\necho %s\n' "$T/jdk-9+181" > "$T/bin/openjdk_9"
+          printf '#!/bin/sh\necho %s\n' "$T/jdk-11.0.21+9" > "$T/bin/openjdk_11"
+          printf '#!/bin/sh\necho %s\n' "$T/jdk-15.0.2+7" > "$T/bin/openjdk_15"
+          chmod +x "$T/bin/openjdk_9" "$T/bin/openjdk_11" "$T/bin/openjdk_15"
+          echo "$T/bin" >> "$GITHUB_PATH"
+          echo "$T/apache-ant-1.6.5/bin" >> "$GITHUB_PATH"
+          echo "$T/jdk8u382-b05/bin" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=$T/jdk8u382-b05" >> "$GITHUB_ENV"
+          # The runner image exports ANT_HOME for its own Ant; point it at 1.6.5 so that launcher loads 1.6.5.
+          echo "ANT_HOME=$T/apache-ant-1.6.5" >> "$GITHUB_ENV"
+
+      - name: Build bcprov jar (ant build-provider, build1-8+ META-INF step, add_module.sh prov)
+        run: |
+          set -eu
+          java -version
+          ant -version
+          ant -f ant/jdk18+.xml build-provider
+          # META-INF/services injection, as in build1-8+
+          tar cf - prov/src/main/resources/META-INF | (cd build/artifacts/jdk1.8/jars/; tar xf -)
+          (
+            cd build/artifacts/jdk1.8/jars/
+            mv prov/src/main/resources/META-INF .
+            jar uf bcprov-jdk18on-177.jar META-INF
+            rm -r prov META-INF
+          )
+          # The release runs bnd.sh (not in the source tree) to add the OSGi headers;
+          # merge the release manifest main section instead.
+          jar ufm build/artifacts/jdk1.8/jars/bcprov-jdk18on-177.jar prov/bnd/bcprov.mf
+          sh add_module.sh prov
+          mkdir -p seal-dist
+          cp build/artifacts/jdk1.8/jars/bcprov-jdk18on-177.jar seal-dist/bcprov-jdk18on-1.77.jar
+          for v in 9 11 15; do
+            n=$(unzip -Z1 seal-dist/bcprov-jdk18on-1.77.jar | awk -v p="META-INF/versions/$v/" 'index($0, p) == 1 { c++ } END { print c + 0 }')
+            echo "META-INF/versions/$v entries: $n"
+            test "$n" -gt 0
+          done
+          unzip -l seal-dist/bcprov-jdk18on-1.77.jar | tail -1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bcprov-jdk18on-jar
+          path: seal-dist/bcprov-jdk18on-1.77.jar
+          if-no-files-found: error
